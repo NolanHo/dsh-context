@@ -93,7 +93,7 @@ export function watchDeltaChannel(
             return reply({ ok: true, value: deltaOf(state, headers, { seq, baseSeq }) })
           }
 
-          const entry = await states.stateOf(sessionId, { trustedOnly: true })
+          const entry = await states.stateOf(sessionId, { trustedOnly: true, signal: request.signal })
           if (entry === null) return reply({ ok: true, value: null })
           return reply({ ok: true, value: deltaOf(entry.state, entry.headers, { seq, baseSeq }) })
         } catch (error: unknown) {

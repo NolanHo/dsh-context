@@ -3,6 +3,7 @@ import { describe, test, vi } from 'vitest'
 import * as detailShadow from '../../src/host/detailShadow'
 import type { DetailShadow } from '../../src/host/detailShadow'
 import { createColdTimelineStates } from '../../src/host/coldTimeline'
+import { makeColdReadGate } from '../../src/host/coldRead'
 import { resolveBounds } from '../../src/host/config'
 import { DELTA_ROUTE, watchDeltaChannel } from '../../src/host/delta'
 import { FACTS_ROUTE, watchFactsChannel } from '../../src/host/facts'
@@ -211,5 +212,217 @@ describe('cold timeline states', () => {
     await states.stateOf('s1')
     assert.equal(spy.mock.calls.length, 2, 'the swept cache refolds')
     spy.mockRestore()
+  })
+
+  test('reuses a warm cache hit via sessionPersistence.stat without calling observeSession', async () => {
+    let observeCalls = 0
+    let statCalls = 0
+    let currentRevision = 'r1'
+    let statHeader: Record<string, unknown> | undefined = { id: 's1', cwd: '/proj' }
+    const fake = fakeCtx({
+      connection: connectionOf(),
+      sessionQuery: {
+        observeSession: () => {
+          observeCalls += 1
+          return Promise.resolve(observationOf(EVENTS as never[], { revision: currentRevision, header: { id: 's1', cwd: '/orig' } }))
+        },
+      },
+      sessionPersistence: {
+        id: 'p-stat',
+        stat: async (_id: string, opts?: { signal?: AbortSignal }) => {
+          statCalls += 1
+          assert.ok(opts === undefined || opts.signal instanceof AbortSignal)
+          return { revision: currentRevision, ...(statHeader === undefined ? {} : { header: statHeader }) }
+        },
+      },
+    })
+    const states = createColdTimelineStates(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
+
+    const first = await states.stateOf('s1')
+    assert.equal(observeCalls, 1)
+    assert.equal(statCalls, 0)
+    assert.deepEqual(first?.header, { id: 's1', cwd: '/orig' })
+
+    const ac = new AbortController()
+    const second = await states.stateOf('s1', { signal: ac.signal })
+    assert.equal(observeCalls, 1, 'warm stat hit skips observeSession')
+    assert.equal(statCalls, 1)
+    assert.equal(second?.state, first?.state)
+    assert.deepEqual(second?.header, { id: 's1', cwd: '/proj' })
+
+    statHeader = undefined
+    const third = await states.stateOf('s1')
+    assert.equal(observeCalls, 1)
+    assert.deepEqual(third?.header, { id: 's1', cwd: '/orig' })
+
+    currentRevision = 'r2'
+    const fourth = await states.stateOf('s1')
+    assert.equal(observeCalls, 2, 'revision mismatch refolds via observeSession')
+    assert.ok(fourth !== null)
+    fake.dispose()
+  })
+
+  test('falls back to observeSession when stat returns no revision, throws, or aborts', async () => {
+    let observeCalls = 0
+    let statMode: 'empty' | 'throw' | 'abort' = 'empty'
+    const ac = new AbortController()
+    const fake = fakeCtx({
+      connection: connectionOf(),
+      sessionQuery: {
+        observeSession: () => {
+          observeCalls += 1
+          return Promise.resolve(observationOf(EVENTS as never[], { revision: 'r1' }))
+        },
+      },
+      sessionPersistence: {
+        id: 'p-fallback',
+        stat: async () => {
+          if (statMode === 'throw') throw new Error('stat failed')
+          if (statMode === 'abort') {
+            ac.abort()
+            return { revision: 'r1' }
+          }
+          return {}
+        },
+      },
+    })
+    const states = createColdTimelineStates(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
+    await states.stateOf('s1')
+    assert.equal(observeCalls, 1)
+
+    statMode = 'empty'
+    await states.stateOf('s1')
+    assert.equal(observeCalls, 2)
+
+    statMode = 'throw'
+    await states.stateOf('s1')
+    assert.equal(observeCalls, 3)
+
+    statMode = 'abort'
+    assert.equal(await states.stateOf('s1', { signal: ac.signal }), null)
+    assert.equal(observeCalls, 3, 'abort during stat skips observeSession')
+    fake.dispose()
+  })
+
+  test('coalesces concurrent cold reads and isolates single-waiter aborts', async () => {
+    let observeCalls = 0
+    let releaseObserve!: () => void
+    const observeGate = new Promise<void>((resolve) => { releaseObserve = resolve })
+    const fake = fakeCtx({
+      connection: connectionOf(),
+      sessionQuery: {
+        observeSession: async () => {
+          observeCalls += 1
+          await observeGate
+          return observationOf(EVENTS as never[], { revision: 'r1' })
+        },
+      },
+      sessionPersistence: { id: 'p-coalesce' },
+    })
+    const states = createColdTimelineStates(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
+
+    const ac1 = new AbortController()
+    const ac2 = new AbortController()
+    const p1 = states.stateOf('s1', { signal: ac1.signal })
+    const p2 = states.stateOf('s1', { signal: ac2.signal })
+    const p3 = states.stateOf('s1')
+
+    ac1.abort()
+    assert.equal(await p1, null, 'aborted waiter settles immediately')
+
+    releaseObserve()
+    const [r2, r3] = await Promise.all([p2, p3])
+    assert.equal(observeCalls, 1, 'concurrent callers share one observeSession call')
+    assert.ok(r2 !== null && r3 !== null)
+    assert.equal(r2.state, r3.state)
+    fake.dispose()
+  })
+
+  test('cancels queued, observing, and folding cold reads when all waiters abort or ctx disposes', async () => {
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const gate = makeColdReadGate(() => ({ used: 100, limit: 1000 }))
+    let observeCalls = 0
+    let mode: 'reject' | 'resolve-aborted' | 'fold' = 'reject'
+    const bigEvents = Array.from({ length: 1_200 }, (_, i) =>
+      userMessage(i + 1, [{ type: 'text', text: 'x' }], { kind: 'user' }),
+    )
+    const fake = fakeCtx({
+      connection: connectionOf(),
+      sessionQuery: {
+        observeSession: (_id: string, opts?: { signal?: AbortSignal }) => {
+          observeCalls += 1
+          if (mode === 'fold') return Promise.resolve(observationOf(bigEvents as never[], { revision: 'r-big' }))
+          return new Promise((resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => {
+              if (mode === 'reject') reject(new Error('aborted'))
+              else resolve(observationOf(EVENTS as never[], { revision: 'r-aborted' }))
+            }, { once: true })
+          })
+        },
+      },
+      sessionPersistence: { id: 'p-abort' },
+    })
+    const states = createColdTimelineStates(fake.ctx, BOUNDS, { coldReads: gate })
+
+    assert.equal(await states.stateOf('s0', { signal: preAborted.signal }), null)
+    assert.equal(observeCalls, 0)
+
+    mode = 'reject'
+    const acReject = new AbortController()
+    const pReject = states.stateOf('s1', { signal: acReject.signal })
+    await new Promise(resolve => setTimeout(resolve, 5))
+    acReject.abort()
+    mode = 'fold'
+    const pFresh = states.stateOf('s1')
+    assert.equal(await pReject, null)
+    assert.ok(await pFresh !== null, 'a caller arriving right after an abort starts a fresh read')
+
+    mode = 'resolve-aborted'
+    const acResolve = new AbortController()
+    const pResolve = states.stateOf('s2', { signal: acResolve.signal })
+    await new Promise(resolve => setTimeout(resolve, 5))
+    acResolve.abort()
+    assert.equal(await pResolve, null)
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    mode = 'fold'
+    const acFold = new AbortController()
+    const origFoldLog = detailShadow.foldLog
+    const foldSpy = vi.spyOn(detailShadow, 'foldLog').mockImplementationOnce(async (ev, b, aborted) => {
+      acFold.abort()
+      return await origFoldLog(ev, b, aborted)
+    })
+    const pFold = states.stateOf('s3', { signal: acFold.signal })
+    assert.equal(await pFold, null)
+    foldSpy.mockRestore()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const callsBeforeRetry = observeCalls
+    const retry = await states.stateOf('s3')
+    assert.ok(retry !== null)
+    assert.equal(observeCalls, callsBeforeRetry + 1, 'aborted fold was never cached')
+
+    mode = 'reject'
+    const pDispose = states.stateOf('s4')
+    await new Promise(resolve => setTimeout(resolve, 5))
+    fake.dispose()
+    assert.equal(await pDispose, null, 'disposing ctx aborts active inflight reads')
+  })
+
+  test('propagates non-abort observeSession errors to signaled and unsignaled callers', async () => {
+    const fake = fakeCtx({
+      connection: connectionOf(),
+      sessionQuery: {
+        observeSession: () => Promise.reject(new Error('boom')),
+      },
+      sessionPersistence: { id: 'p-err' },
+    })
+    const states = createColdTimelineStates(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
+    const ac = new AbortController()
+    const p1 = states.stateOf('s1', { signal: ac.signal })
+    const p2 = states.stateOf('s1')
+    await assert.rejects(p1, /boom/)
+    await assert.rejects(p2, /boom/)
+    fake.dispose()
   })
 })

@@ -151,4 +151,36 @@ describe('makeColdReadGate', () => {
     v8Heap.used = 800
     assert.equal(await makeColdReadGate().admit(async () => 'x'), undefined, 'the default probe applies the two-thirds ceiling')
   })
+
+  test('an aborted signal skips an already-cancelled or queued read without blocking later work', async () => {
+    const gate = makeColdReadGate(() => LOW)
+    const preAborted = new AbortController()
+    preAborted.abort()
+    let preRan = 0
+    assert.equal(await gate.admit(async () => {
+      preRan++
+      return 'nope'
+    }, { signal: preAborted.signal }), undefined)
+    assert.equal(preRan, 0)
+
+    const blocker = deferred<string>()
+    const active = gate.admit(() => blocker.promise)
+    const cancelQueued = new AbortController()
+    let queuedRan = 0
+    const cancelled = gate.admit(async () => {
+      queuedRan++
+      return 'cancelled'
+    }, { signal: cancelQueued.signal })
+    const liveSignal = new AbortController()
+    const survivor = gate.admit(async () => 'survived', { signal: liveSignal.signal })
+
+    cancelQueued.abort()
+    assert.equal(await cancelled, undefined)
+    assert.equal(queuedRan, 0)
+
+    blocker.resolve('first')
+    assert.equal(await active, 'first')
+    assert.equal(await survivor, 'survived')
+    liveSignal.abort()
+  })
 })

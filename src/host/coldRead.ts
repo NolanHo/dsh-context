@@ -7,6 +7,7 @@ export interface HeapReading {
 
 export interface ColdReadOptions {
   priority?: 'foreground' | 'background'
+  signal?: AbortSignal
 }
 
 export interface ColdReadGate {
@@ -16,6 +17,7 @@ export interface ColdReadGate {
 interface ColdReadJob {
   read: () => Promise<unknown>
   priority: 'foreground' | 'background'
+  cleanup?: () => void
   resolve: (value: unknown) => void
   reject: (error: unknown) => void
 }
@@ -46,6 +48,7 @@ export function makeColdReadGate(reading: () => HeapReading = v8Reading): ColdRe
     running = true
     const foreground = queue.findIndex(job => job.priority === 'foreground')
     const [job] = queue.splice(foreground < 0 ? 0 : foreground, 1)
+    job.cleanup?.()
     void (async () => {
       try {
         job.resolve(clear() ? await job.read() : undefined)
@@ -60,16 +63,26 @@ export function makeColdReadGate(reading: () => HeapReading = v8Reading): ColdRe
   return {
     admit<T>(read: () => Promise<T>, options: ColdReadOptions = {}): Promise<T | undefined> {
       return new Promise<T | undefined>((resolve, reject) => {
-        if (queue.length >= MAX_WAITING_READS) {
+        const signal = options.signal
+        if (signal?.aborted === true || queue.length >= MAX_WAITING_READS) {
           resolve(undefined)
           return
         }
-        queue.push({
+        const job: ColdReadJob = {
           read,
           priority: options.priority ?? 'foreground',
           resolve: (value) => { resolve(value as T | undefined) },
           reject,
-        })
+        }
+        if (signal !== undefined) {
+          const onAbort = (): void => {
+            queue.splice(queue.indexOf(job), 1)
+            resolve(undefined)
+          }
+          job.cleanup = () => { signal.removeEventListener('abort', onAbort) }
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+        queue.push(job)
         pump()
       })
     },

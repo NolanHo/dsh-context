@@ -339,7 +339,7 @@ export function watchFactsChannel(ctx: Context, bounds: FoldBounds, deps: FactsC
               ),
             })
           }
-          const entry = await coldStates.stateOf(wanted.sessionId)
+          const entry = await coldStates.stateOf(wanted.sessionId, { signal: request.signal })
           if (entry === null) return reply({ ok: true, value: null })
           const kernel = kernelOfCold(c.get('sessionProjectionCache') as CachedSnapshotFace | undefined, entry.header)
           return reply({
