@@ -37,6 +37,7 @@ import { startFoldWorkerChannel } from './foldWorker'
 export const name = 'dsh-context'
 
 const OVERVIEW_WARM_DELAY_MS = 100
+const COLD_CACHE_IDLE_MS = 5 * 60_000
 
 export const inject = ['sessionProjections']
 
@@ -66,10 +67,10 @@ export function apply(ctx: Context, config: Config): void {
   const observe = (): ObserveSession | undefined => observeOf(ctx)
   const shadow = new DetailShadow(ctx, historyBounds(bounds), coldReads, observe)
   const recentShadow = new DetailShadow(ctx, recentBounds(bounds), coldReads, observe, undefined, RECENT_SHADOW_BYTES)
-  watchDetailChannel(ctx, bounds, coldReads, gate, shadow, pricing)
+  watchDetailChannel(ctx, bounds, coldReads, gate, shadow, pricing, { idleSweepMs: COLD_CACHE_IDLE_MS })
   const deltaGate: DetailChannelGate = { ...gate, live: false }
   const ownerOf = attribution.ownerOf.bind(attribution)
-  const coldStates = createColdTimelineStates(ctx, bounds, { coldReads, resolve: ownerOf })
+  const coldStates = createColdTimelineStates(ctx, bounds, { coldReads, idleSweepMs: COLD_CACHE_IDLE_MS, resolve: ownerOf })
   watchDeltaChannel(ctx, bounds, coldReads, deltaGate, shadow, ownerOf, coldStates)
   const detailStateOf = shadow.stateOf.bind(shadow)
   const recentStateOf = recentShadow.stateOf.bind(recentShadow)

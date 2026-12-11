@@ -355,7 +355,7 @@ describe('the cold fold (issue #145)', () => {
       const reference = buildTimelineDetail(driveTimeline(events).state, BOUNDS)
       assert.deepStrictEqual(result.value, reference, 'the yielding fold produces the identical payload')
       const yields = timerSpy.mock.calls.filter(args => args[1] === 0).length
-      assert.equal(yields, 2, 'two macrotask yields across 2,001 events')
+      assert.equal(yields, 8, 'eight macrotask yields across 2,001 events')
     } finally {
       timerSpy.mockRestore()
     }

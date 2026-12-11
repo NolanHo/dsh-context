@@ -397,4 +397,18 @@ describe('detail shadow idle sweep', () => {
     assert.equal(await shadow.stateOf('s1'), null)
     harness.dispose()
   })
+
+  test('live session events refresh the idle sweep timer without re-folding from scratch', async () => {
+    const harness = ctxOf()
+    const reads = { count: 0 }
+    const shadow = new DetailShadow(harness.ctx, BOUNDS, gate(), () => observeOf(log(1, 1), reads), 40)
+    assert.ok(await shadow.stateOf('s1') !== null)
+    assert.equal(reads.count, 1)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    harness.emit('session/event', { id: 's1' }, assistantMessage(20, { turn: 2, step: 0, usage: { inputTokens: 10, outputTokens: 5 } }))
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.ok(await shadow.stateOf('s1') !== null)
+    assert.equal(reads.count, 1)
+    harness.dispose()
+  })
 })

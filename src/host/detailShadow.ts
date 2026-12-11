@@ -5,7 +5,7 @@ import { applyTimeline } from './fold'
 import { createTimelineState, stateBytesOf, type TimelineEvent, type TimelineState } from './foldState'
 import { asRecord } from './record'
 
-const FOLD_LOG_YIELD_EVENTS = 1_000
+const FOLD_LOG_YIELD_EVENTS = 250
 
 const SHADOW_ENTRIES_MAX = 8
 
@@ -60,7 +60,7 @@ export async function foldLog(
   return { state, lastSeq }
 }
 
-const IDLE_SWEEP_MS = 20_000
+const IDLE_SWEEP_MS = 10 * 60_000
 
 export class DetailShadow {
   private readonly entries = new Map<string, ShadowEntry>()
@@ -101,6 +101,7 @@ export class DetailShadow {
   private advance(id: string, event: unknown): void {
     const entry = this.entries.get(id)
     if (entry === undefined || !isEvent(event)) return
+    this.touch()
     if (entry.state !== null) {
       const seq = seqOf(event)
       if (seq <= entry.stateSeq) return
