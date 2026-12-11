@@ -87,4 +87,26 @@ describe('watchActivityBackfill host-refused logs', () => {
     assert.equal(coverage.remaining, 0)
     handle()
   })
+
+  test('a SESSION_DATA_CORRUPT error from sessionData.open is reported as unreadable', async () => {
+    const ctx = new Context()
+    const state = fakeState([{ header: { id: 'corrupt-data', cwd: '/repo/corrupt-data' } }])
+    ctx.provide('sessionProjections', {
+      getProjectionsFromCache: () => undefined,
+      getProjections: () => ({ asOfSeq: -1, values: {} }),
+    })
+    ctx.provide('sessionData', {
+      open: async () => {
+        const error = Object.assign(new Error('validation failed'), { code: 'SESSION_DATA_CORRUPT' })
+        throw error
+      },
+    })
+    const route = arm(ctx, state, { sessionProjectionCache: {} })
+    const handle = watchActivityBackfill(ctx, undefined, FAST_PACING)
+    await trigger(route)
+    await until(() => (handle.coverage().complete ? true : undefined), 'the corrupt data pass settled')
+    assert.equal(handle.coverage().unreadable, 1)
+    assert.equal(handle.coverage().failed, 0)
+    handle()
+  })
 })

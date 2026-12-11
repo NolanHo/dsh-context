@@ -5,6 +5,12 @@ import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { BackfillCoverage, BackfillSessionIssue } from '../shared/types'
 import type { Config } from './config'
 import { type ColdReadGate, makeColdReadGate } from './coldRead'
+import {
+  cachedSnapshotReaderOf,
+  type CachedSnapshotFace,
+  type CachedSnapshotReader,
+  type SnapshotProjectionsFace,
+} from './faces'
 import { makeFoldJournal } from './foldJournal'
 import { createFoldPool, type FoldPool } from './foldWorker'
 import { identityKey, type OverviewCache } from './overviewCache'
@@ -32,9 +38,23 @@ interface SessionQueryLike {
 }
 
 interface ProjectionCacheLike {
-  cachedSnapshot(meta: SessionHeader, keys?: readonly string[]): unknown
   coldSnapshot(header: SessionHeader, inheritedEventCount: unknown, events: readonly SessionEvent[]): unknown
 }
+
+interface ReadonlySessionDataLike {
+  header: SessionHeader
+  seq: number
+  readEvents(): Promise<readonly SessionEvent[]>
+}
+
+type SessionDataOpen = (
+  id: string,
+  options: { readonly mode: 'read'; readonly signal?: AbortSignal },
+) => Promise<ReadonlySessionDataLike>
+
+type ColdFoldFace =
+  | { kind: 'legacy'; coldSnapshot: ProjectionCacheLike['coldSnapshot'] }
+  | { kind: 'data'; open: SessionDataOpen; getProjections: (subject: unknown, keys?: readonly string[]) => unknown }
 
 interface SlicedFoldBase {
   restore(
@@ -135,6 +155,8 @@ function headerOf(record: unknown): SessionHeader | null {
 
 const PROBE_KEYS = ['contextActivity', 'contextTimeline']
 
+const BACKFILL_KEYS = ['contextTimeline', 'contextActivity', 'title', 'sessionListMetadata'] as const
+
 interface StatCapability {
   reportsEventCount?: boolean
 }
@@ -162,14 +184,14 @@ async function durableEventCount(
 
 async function servesRows(
   persistence: PersistenceLike,
-  cache: ProjectionCacheLike,
+  cachedSnapshot: CachedSnapshotReader,
   header: SessionHeader,
   capability: StatCapability,
   presenceIsFresh: boolean,
 ): Promise<boolean> {
   let block: Record<string, unknown> | null
   try {
-    block = asRecord(cache.cachedSnapshot(header, PROBE_KEYS))
+    block = asRecord(cachedSnapshot(header, PROBE_KEYS))
   } catch {
     return false
   }
@@ -285,7 +307,8 @@ function isUnsupportedFormat(error: unknown): boolean {
 
 function isUnreadableHostLog(error: unknown): boolean {
   try {
-    return String(asRecord(error)?.name).startsWith(UNREADABLE_HOST_LOG)
+    const record = asRecord(error)
+    return String(record?.name).startsWith(UNREADABLE_HOST_LOG) || record?.code === 'SESSION_DATA_CORRUPT'
   } catch {
     return false
   }
@@ -400,10 +423,24 @@ export function watchActivityBackfill(
     const query = asRecord(injected.sessionQuery)
     const cache = asRecord(injected.sessionProjectionCache)
     const persistence = asRecord(injected.sessionPersistence)
+    const registry = asRecord(ctx.get('sessionProjections'))
+    const sessionData = asRecord(ctx.get('sessionData'))
+    const cachedOf = cachedSnapshotReaderOf(
+      registry as SnapshotProjectionsFace | undefined,
+      cache as CachedSnapshotFace | undefined,
+    )
+    const coldFold: ColdFoldFace | undefined = cache !== null && typeof cache.coldSnapshot === 'function'
+      ? { kind: 'legacy', coldSnapshot: (cache.coldSnapshot as ProjectionCacheLike['coldSnapshot']).bind(cache) }
+      : sessionData !== null && typeof sessionData.open === 'function'
+        && registry !== null && typeof registry.getProjections === 'function'
+        ? {
+          kind: 'data',
+          open: (sessionData.open as SessionDataOpen).bind(sessionData),
+          getProjections: (registry.getProjections as (subject: unknown, keys?: readonly string[]) => unknown).bind(registry),
+        }
+        : undefined
     if (query === null || typeof query.listSessions !== 'function') return
-    if (cache === null
-      || typeof cache.cachedSnapshot !== 'function'
-      || typeof cache.coldSnapshot !== 'function') return
+    if (cache === null || cachedOf === undefined || coldFold === undefined) return
     if (persistence === null || typeof persistence.open !== 'function') return
     const sessions = asRecord(injected.sessions)
     const signatureOf = (records: readonly unknown[]): string => {
@@ -418,7 +455,6 @@ export function watchActivityBackfill(
       return revisionOf(parts)
     }
 
-    const registry = asRecord((ctx as unknown as Record<string, unknown>).sessionProjections)
     const viewCheckpoint = registry !== null && typeof registry.viewCheckpoint === 'function'
       ? (registry.viewCheckpoint as (checkpoint: unknown) => unknown).bind(registry)
       : undefined
@@ -566,7 +602,7 @@ export function watchActivityBackfill(
           }
           const warm = rebuildIds.has(header.id) ? false : await servesRows(
             persistence as unknown as PersistenceLike,
-            cache as unknown as ProjectionCacheLike,
+            cachedOf,
             header,
             statCapability,
             ownCache === undefined,
@@ -585,7 +621,11 @@ export function watchActivityBackfill(
               const host = { stat: (persistence as unknown as PersistenceLike).stat?.bind(persistence) }
               const captured = resources === null ? null : await resources.cache.capture([header.id], host)
               const identity = captured?.get(header.id) ?? null
-              const log = await readColdLog(persistence as unknown as PersistenceLike, header.id, abort.signal)
+              const cold = coldFold.kind === 'legacy'
+                ? { kind: 'legacy' as const, log: await readColdLog(persistence as unknown as PersistenceLike, header.id, abort.signal) }
+                : { kind: 'data' as const, data: await coldFold.open(header.id, { mode: 'read', signal: abort.signal }) }
+              const logHeader = cold.kind === 'legacy' ? cold.log.header : cold.data.header
+              const eventCount = cold.kind === 'legacy' ? cold.log.events.length : cold.data.seq
               const writeBack = async (write?: () => Promise<unknown>): Promise<void> => {
                 if (write === undefined) return
                 try {
@@ -610,7 +650,7 @@ export function watchActivityBackfill(
                 }
                 if (!await sourceIsCurrent()) return 'stale'
                 await writeBack(write)
-                const facts = headerFactsOf(log.header as unknown as Record<string, unknown>)
+                const facts = headerFactsOf(logHeader as unknown as Record<string, unknown>)
                 if (facts !== null) {
                   const session = materializedSessionOf(facts.id, facts, `C${identityKey(identity)}`, snapshot as { values?: unknown; asOfSeq?: unknown })
                   if (session.materialization !== undefined
@@ -618,15 +658,16 @@ export function watchActivityBackfill(
                 }
                 return 'done'
               }
-              if (log.events.length > WORKER_FOLD_MIN_EVENTS && !cancelled() && resources !== null) {
+              if (eventCount > WORKER_FOLD_MIN_EVENTS && !cancelled() && resources !== null) {
                 const facts = headerFactsOf(header as unknown as Record<string, unknown>)
                 /* v8 ignore next 1 */
                 if (facts !== null) {
                   try {
-                    const folded1 = await resources.pool.fold(resources.config, log.events)
+                    const events = cold.kind === 'legacy' ? cold.log.events : await cold.data.readEvents()
+                    const folded1 = await resources.pool.fold(resources.config, events)
                     if (cancelled()) return 'aborted' as const
                     const persisted = await persist({
-                      asOfSeq: log.events.at(-1)?.seq ?? -1,
+                      asOfSeq: events.at(-1)?.seq ?? -1,
                       values: {
                         contextTimeline: folded1.timeline,
                         contextActivity: folded1.activity,
@@ -649,14 +690,16 @@ export function watchActivityBackfill(
                   }
                 }
               }
-              if (sliceFaces !== null && log.events.length > SLICE_EVENTS) {
+              if (cold.kind === 'legacy' && sliceFaces !== null && cold.log.events.length > SLICE_EVENTS) {
                 const budgetMs = pacing.sliceBudgetMs ?? BLOCK_BUDGET_MS
-                const sliced = await coldSnapshotSliced(sliceFaces, sessions, log, abort.signal, rest, pacing.now, budgetMs)
+                const sliced = await coldSnapshotSliced(sliceFaces, sessions, cold.log, abort.signal, rest, pacing.now, budgetMs)
                 slicedWorkMs = sliced.workMs
                 return sliced.outcome === 'done' ? await persist(sliced.snapshot, sliced.write) : sliced.outcome
               }
               if (!await sourceIsCurrent()) return 'stale' as const
-              const snapshot = (cache as unknown as ProjectionCacheLike).coldSnapshot(log.header, log.inheritedEventCount, log.events)
+              const snapshot = cold.kind === 'legacy'
+                ? (coldFold as Extract<ColdFoldFace, { kind: 'legacy' }>).coldSnapshot(cold.log.header, cold.log.inheritedEventCount, cold.log.events)
+                : (coldFold as Extract<ColdFoldFace, { kind: 'data' }>).getProjections(cold.data, BACKFILL_KEYS)
               return await persist(snapshot)
             }, { priority: 'background' })
             if (admitted === undefined) {

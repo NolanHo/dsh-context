@@ -9,7 +9,14 @@ import type {
   Snapshot,
   TimingTotals,
 } from '../shared/types'
-import type { CachedSnapshotFace, SnapshotProjectionsFace } from './faces'
+import {
+  cachedSnapshotOf,
+  liveSnapshotOf,
+  type CachedSnapshotFace,
+  type CachedSnapshotReader,
+  type LiveSnapshotReader,
+  type SnapshotProjectionsFace,
+} from './faces'
 import { asRecord } from './record'
 import { activityOf, currentOf, numOf, optionalNumOf, timingOf } from './overviewDecode'
 import { contextActivitySchema } from './activity'
@@ -281,16 +288,16 @@ function titleOf(value: unknown, cwd: string | undefined, id: string): string {
 
 function sessionOf(
   entry: ScanEntry,
-  cache: CachedSnapshotFace,
-  projections: SnapshotProjectionsFace,
+  snapshotOf: LiveSnapshotReader,
+  cachedOf: CachedSnapshotReader,
 ): { session: HostSession; cacheable: boolean } {
   let values: Record<string, unknown> | null
   let block: { values?: unknown; asOfSeq?: unknown } | undefined
   let cacheable: boolean
   try {
     block = entry.live
-      ? projections.snapshot(entry.session, OVERVIEW_KEYS)
-      : cache.cachedSnapshot(entry.header, OVERVIEW_KEYS)
+      ? snapshotOf(entry.session, OVERVIEW_KEYS)
+      : cachedOf(entry.header, OVERVIEW_KEYS)
     const served = asRecord(block?.values)
     values = served ?? {}
     cacheable = served?.contextTimeline !== undefined
@@ -603,6 +610,8 @@ export async function buildRows(
 ): Promise<BuildRowsResult> {
   const yieldEvery = options.yieldEvery ?? YIELD_EVERY
   const yieldTo = options.yieldTo ?? (() => new Promise<void>((resolve) => { setImmediate(resolve) }))
+  const snapshotOf = liveSnapshotOf(projections)
+  const cachedOf = cachedSnapshotOf(projections, cache)
   const current = new Map<string, HostSession>()
   const reusable = new Map<string, HostSession>()
   let rebuilt = 0
@@ -615,7 +624,7 @@ export async function buildRows(
       reusable.set(entry.id, cached)
       continue
     }
-    const built = sessionOf(entry, cache, projections)
+    const built = sessionOf(entry, snapshotOf, cachedOf)
     current.set(entry.id, built.session)
     if (built.cacheable) reusable.set(entry.id, built.session)
     else incomplete++

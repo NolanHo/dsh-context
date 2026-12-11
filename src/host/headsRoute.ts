@@ -1,5 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { CachedSnapshotFace, ListRecordLike, SessionQueryFace, SnapshotProjectionsFace } from './faces'
+import {
+  cachedSnapshotOf,
+  liveSnapshotOf,
+  type CachedSnapshotFace,
+  type ListRecordLike,
+  type ProjectedBlock,
+  type SessionQueryFace,
+  type SnapshotProjectionsFace,
+} from './faces'
 import { resolveBounds, type FoldBounds } from './config'
 import { type ColdReadGate, makeColdReadGate } from './coldRead'
 import { foldLog } from './detailShadow'
@@ -35,7 +43,7 @@ function wantedIdsOf(body: unknown): string[] {
 }
 
 function blockOf(
-  block: ReturnType<CachedSnapshotFace['cachedSnapshot']>,
+  block: ProjectedBlock | undefined,
 ): { head: unknown; asOfSeq?: number } | null {
   const served = asRecord(block?.values)
   const head = served?.contextTimeline
@@ -114,8 +122,8 @@ export function watchHeadsChannel(ctx: Context, options: HeadsRouteOptions = {})
         ? persistence.stat.bind(persistence)
         : undefined
       const listSessions = query.listSessions.bind(query)
-      const snapshotOf = projections.snapshot.bind(projections)
-      const cachedOf = cache.cachedSnapshot.bind(cache)
+      const snapshotOf = liveSnapshotOf(projections)
+      const cachedOf = cachedSnapshotOf(projections, cache)
       const getSession = sessions.get.bind(sessions)
 
       return async (request: Request): Promise<Response> => {

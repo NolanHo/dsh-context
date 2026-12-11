@@ -2,7 +2,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { FoldBounds } from './config'
 import { createColdTimelineStates, type ColdTimelineStates } from './coldTimeline'
 import type { DetailChannelGate } from './detail'
-import type { CachedSnapshotFace, SessionsFace, StateProjectionsFace } from './faces'
+import {
+  cachedSnapshotOf,
+  liveSnapshotOf,
+  type CachedSnapshotFace,
+  type SessionsFace,
+  type StateProjectionsFace,
+} from './faces'
 import { type ColdReadGate } from './coldRead'
 import { buildTimelineHead, eventsOf, requestRowsOf, serveCommand, tailOf } from './foldWire'
 import { withCost, type CostSource } from './cost'
@@ -115,18 +121,21 @@ function kernelOf(block: unknown): KernelFacts {
 }
 
 function kernelOfLive(projections: StateProjectionsFace | undefined, session: unknown): KernelFacts {
-  if (projections?.snapshot === undefined) return {}
   try {
-    return kernelOf(projections.snapshot.call(projections, session, KERNEL_KEYS))
+    return kernelOf(liveSnapshotOf(projections)(session, KERNEL_KEYS))
   } catch {
     return {}
   }
 }
 
-function kernelOfCold(cache: CachedSnapshotFace | undefined, header: unknown): KernelFacts {
-  if (cache?.cachedSnapshot === undefined || header === undefined) return {}
+function kernelOfCold(
+  projections: StateProjectionsFace | undefined,
+  cache: CachedSnapshotFace | undefined,
+  header: unknown,
+): KernelFacts {
+  if (header === undefined) return {}
   try {
-    return kernelOf(cache.cachedSnapshot.call(cache, header, KERNEL_KEYS))
+    return kernelOf(cachedSnapshotOf(projections, cache)(header, KERNEL_KEYS))
   } catch {
     return {}
   }
@@ -341,7 +350,11 @@ export function watchFactsChannel(ctx: Context, bounds: FoldBounds, deps: FactsC
           }
           const entry = await coldStates.stateOf(wanted.sessionId, { signal: request.signal })
           if (entry === null) return reply({ ok: true, value: null })
-          const kernel = kernelOfCold(c.get('sessionProjectionCache') as CachedSnapshotFace | undefined, entry.header)
+          const kernel = kernelOfCold(
+            c.get('sessionProjections'),
+            c.get('sessionProjectionCache') as CachedSnapshotFace | undefined,
+            entry.header,
+          )
           return reply({
             ok: true,
             value: valueOf(
