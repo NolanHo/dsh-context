@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import { buildTimelineHead, createTimelineState, trimToLastTurns, type TimelineEvent, buildTimelineDetail } from '../../src/host/fold'
+import { applyTimeline, buildTimelineHead, createTimelineState, trimToLastTurns, type TimelineEvent, buildTimelineDetail } from '../../src/host/fold'
 import { stateBytesOf, trimState, type TimelineState } from '../../src/host/foldState'
 import { type RequestRecord } from '../../src/shared/types'
 import { assistantMessage, compaction, planMode, toolCall, toolResult, userMessage, stepEnd, stepStart, assistantAttempt, header } from './helpers/events'
@@ -866,6 +866,40 @@ describe('embedded assistant stream — the first-token source', () => {
     assertStable(armed, assistantAttempt(2, { turn: 1, step: 1, stream: [{ type: 'chunk', time: 1, chunk: { type: 'finish' } }] }), def)
     const stamped = def.apply(armed, assistantAttempt(2, { turn: 1, step: 1, stream: [token(1200)] }))
     assertStable(stamped, assistantAttempt(3, { turn: 1, step: 1, stream: [token(1100)] }), def)
+  })
+
+  test('in-place stepBeats tracking matches immutable fold including rollback and cap', () => {
+    const bounds = historyBounds(resolveBounds({}))
+    const noOp = assistantAttempt(2, { turn: 1, step: 1, stream: [{ type: 'chunk', time: 1, chunk: { type: 'finish' } }], time: 1100 })
+    const st = applyTimeline(createTimelineState(), stepStart(1, { time: 1000 }), bounds, true)
+    assert.equal(st.stepBeats, undefined)
+    // Uninteresting event with no prior beats rolls back cleanly.
+    applyTimeline(st, noOp, bounds, true)
+    assert.equal(st.stepBeats, undefined)
+    // First mutating event initializes stepBeats, second appends in place.
+    const u1 = { ...userMessage(3, [{ type: 'text', text: 'a' }], { kind: 'user' }), time: 1200 }
+    const u2 = { ...userMessage(4, [{ type: 'text', text: 'b' }], { kind: 'user' }), time: 1300 }
+    const u3 = { ...userMessage(5, [{ type: 'text', text: 'c' }], { kind: 'user' }), time: 4000 }
+    applyTimeline(st, u1, bounds, true)
+    assert.deepEqual(st.stepBeats, [1200])
+    applyTimeline(st, u2, bounds, true)
+    assert.deepEqual(st.stepBeats, [1200, 1300])
+    // Uninteresting event with existing beats truncates back to prior length.
+    applyTimeline(st, noOp, bounds, true)
+    assert.deepEqual(st.stepBeats, [1200, 1300])
+    // Workflow events inside an open step propagate mutated status for stepBeats.
+    applyTimeline(st, { type: 'goal/change', seq: 5, time: 1400, data: {} }, bounds, true)
+    assert.deepEqual(st.stepBeats, [1200, 1300])
+    const afterGoal = applyTimeline(st, { type: 'goal/change', seq: 6, time: 1500, data: { operation: 'create', goal: { objective: 'ship' } } }, bounds, true)
+    assert.deepEqual(afterGoal.stepBeats, [1200, 1300, 1500])
+    // Reaching STEP_BEATS_MAX clears stepBeats and marks stepBeatsFull.
+    afterGoal.stepBeats = Array.from({ length: 1024 }, (_, i) => 2000 + i)
+    applyTimeline(afterGoal, u3, bounds, true)
+    assert.deepEqual(afterGoal.stepBeats, [])
+    assert.equal(afterGoal.stepBeatsFull, true)
+    // Closing the step in-place flushes spans directly onto state.spans.
+    applyTimeline(afterGoal, stepEnd(7, { time: 4500 }), bounds, true)
+    assert.ok(afterGoal.spans.length > 0)
   })
 })
 })

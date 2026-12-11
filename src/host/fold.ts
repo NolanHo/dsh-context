@@ -278,23 +278,63 @@ const CLONE_ALL: readonly CloneKey[] = ['surface', 'sums', 'requests', 'events',
 
 const STEP_BEATS_MAX = 1024
 
-export function applyTimeline(state: TimelineState, event: TimelineEvent, bounds: FoldBounds): TimelineState {
+export function applyTimeline(
+  state: TimelineState,
+  event: TimelineEvent,
+  bounds: FoldBounds,
+  inPlace = false,
+): TimelineState {
   if (event.type === 'subagent/catalog' || event.type === 'team/member'
     || state.stepStart === undefined || state.stepBeatsFull === true
     || !Number.isFinite(event.time) || event.time < 0) {
-    return applyTimelineEvent(state, event, bounds)
+    return applyTimelineEvent(state, event, bounds, inPlace)
   }
   const beats = state.stepBeats
+  if (inPlace) {
+    const prevBeats = beats
+    const prevLen = beats?.length ?? 0
+    if (beats !== undefined && beats.length >= STEP_BEATS_MAX) {
+      state.stepBeats = []
+      state.stepBeatsFull = true
+    } else if (beats !== undefined) {
+      beats.push(event.time)
+    } else {
+      state.stepBeats = [event.time]
+    }
+    const mutated = { flag: false }
+    const applied = applyTimelineEvent(state, event, bounds, true, mutated)
+    if (!mutated.flag) {
+      if (prevBeats !== undefined) {
+        prevBeats.length = prevLen
+        state.stepBeats = prevBeats
+      } else {
+        delete state.stepBeats
+      }
+      delete state.stepBeatsFull
+    }
+    return applied
+  }
   const next = beats !== undefined && beats.length >= STEP_BEATS_MAX
     ? { ...state, stepBeats: [], stepBeatsFull: true }
     : { ...state, stepBeats: [...(beats ?? []), event.time] }
-  const applied = applyTimelineEvent(next, event, bounds)
+  const applied = applyTimelineEvent(next, event, bounds, false)
   return applied === next ? state : applied
 }
 
-function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: FoldBounds): TimelineState {
+function applyTimelineEvent(
+  state: TimelineState,
+  event: TimelineEvent,
+  bounds: FoldBounds,
+  inPlace = false,
+  mutated?: { flag: boolean },
+): TimelineState {
   let st: TimelineState | undefined
   const ensure = (keys: readonly CloneKey[] = CLONE_ALL): TimelineState => {
+    if (inPlace) {
+      st = state
+      if (mutated !== undefined) mutated.flag = true
+      return st
+    }
     st = { ...state }
     for (const key of keys) {
       if (key === 'surface') st.surface = [...state.surface]
@@ -625,7 +665,10 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
           cursor = span.end
         }
         idleMs += carveWindows(flushed, 'other', cursor, event.time, residueIdle)
-        if (bounds.headOnly !== true) s.spans = [...state.spans, ...flushed]
+        if (bounds.headOnly !== true) {
+          if (inPlace) s.spans.push(...flushed)
+          else s.spans = [...state.spans, ...flushed]
+        }
         let toolBusyMs = 0
         for (const span of flushed) {
           if (span.kind === 'tools') toolBusyMs += span.end - span.start
@@ -860,9 +903,10 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
             })
           }
         }
-        s.requests.push(record)
         const prevLast = state.requests.at(-1)
-        s.turnRuns = (state.turnRuns ?? countTurnRuns(state.requests))
+        const prevTurnRuns = state.turnRuns ?? countTurnRuns(state.requests)
+        s.requests.push(record)
+        s.turnRuns = prevTurnRuns
           + (prevLast === undefined
             ? (record.turn !== undefined ? 1 : 0)
             : (record.turn === prevLast.turn ? 0 : 1))
@@ -934,6 +978,7 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
       case 'todo/write':
       case 'team/task':
         st = applyWorkflowEvent(state, event)
+        if (mutated !== undefined && st !== undefined) mutated.flag = true
         break
       case 'compaction/summary':
       case 'compaction/prune': {

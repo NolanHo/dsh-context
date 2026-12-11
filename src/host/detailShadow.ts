@@ -49,7 +49,7 @@ export async function foldLog(
   let folded = 0
   for (const raw of events) {
     if (isEvent(raw)) {
-      state = applyTimeline(state, raw, bounds)
+      state = applyTimeline(state, raw, bounds, true)
       lastSeq = Math.max(lastSeq, seqOf(raw))
     }
     if (++folded % FOLD_LOG_YIELD_EVENTS === 0) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { describe, test } from 'vitest'
+import { describe, test, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { historyBounds, RECENT_STEP_ROWS, recentBounds, resolveBounds } from '../../src/host/config'
 import { DetailShadow, foldLog } from '../../src/host/detailShadow'
@@ -268,7 +268,7 @@ describe('DetailShadow', () => {
       }),
     )
     const pending = shadow.stateOf('s1')
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await new Promise(resolve => setTimeout(resolve, 0))
     harness.emit('session/disposed', { id: 's1' })
     assert.equal(await pending, null, 'the seed aborts once the entry is gone')
     assert.equal(disposed.count, 1, 'the aborted seed still disposes the observation lease once')
@@ -399,16 +399,21 @@ describe('detail shadow idle sweep', () => {
   })
 
   test('live session events refresh the idle sweep timer without re-folding from scratch', async () => {
+    vi.useFakeTimers()
     const harness = ctxOf()
-    const reads = { count: 0 }
-    const shadow = new DetailShadow(harness.ctx, BOUNDS, gate(), () => observeOf(log(1, 1), reads), 40)
-    assert.ok(await shadow.stateOf('s1') !== null)
-    assert.equal(reads.count, 1)
-    await new Promise(resolve => setTimeout(resolve, 25))
-    harness.emit('session/event', { id: 's1' }, assistantMessage(20, { turn: 2, step: 0, usage: { inputTokens: 10, outputTokens: 5 } }))
-    await new Promise(resolve => setTimeout(resolve, 25))
-    assert.ok(await shadow.stateOf('s1') !== null)
-    assert.equal(reads.count, 1)
-    harness.dispose()
+    try {
+      const reads = { count: 0 }
+      const shadow = new DetailShadow(harness.ctx, BOUNDS, gate(), () => observeOf(log(1, 1), reads), 40)
+      assert.ok(await shadow.stateOf('s1') !== null)
+      assert.equal(reads.count, 1)
+      await vi.advanceTimersByTimeAsync(25)
+      harness.emit('session/event', { id: 's1' }, assistantMessage(20, { turn: 2, step: 0, usage: { inputTokens: 10, outputTokens: 5 } }))
+      await vi.advanceTimersByTimeAsync(25)
+      assert.ok(await shadow.stateOf('s1') !== null)
+      assert.equal(reads.count, 1)
+    } finally {
+      harness.dispose()
+      vi.useRealTimers()
+    }
   })
 })

@@ -105,15 +105,15 @@ function detailCollectionsOf(
     nodes: window.nodes,
     droppedNodes: window.droppedNodes,
     archive: window.archive.map(node => ({ ...node })),
-    fileOps: state.fileOps.map(o => ({ ...o })),
+    fileOps: tailOf(state.fileOps, bounds.maxFileOps).map(o => ({ ...o })),
     ...(state.fileOpsFloor !== undefined ? { fileOpsFloor: state.fileOpsFloor } : {}),
-    commands: state.commands.map(serveCommand),
+    commands: tailOf(state.commands, bounds.maxCommands).map(serveCommand),
     ...(state.systemArchive !== undefined && state.systemArchive.length > 0
       ? { systemArchive: state.systemArchive.map(node => ({ ...node })) }
       : {}),
     ...(state.commandsFloor !== undefined ? { commandsFloor: state.commandsFloor } : {}),
     ...(state.commandStats !== undefined ? { commandStats: { ...state.commandStats } } : {}),
-    spans: state.spans.map(s => ({ ...s })),
+    spans: tailOf(state.spans, bounds.maxSpans).map(s => ({ ...s })),
   }
   if (window.surfaceFloor !== undefined) result.surfaceFloor = window.surfaceFloor
   if (window.archiveFloor !== undefined) result.archiveFloor = window.archiveFloor
