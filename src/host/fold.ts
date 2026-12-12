@@ -30,7 +30,7 @@ import {
   setCommand,
   tallyRun,
 } from './foldCommands'
-import { TALLY_NAME_CHARS_MAX, TALLY_NAMES_MAX, countCompaction, countInject, countModelSwitch, countStep, countTurnRuns, noteCommandCall, noteSkillName, noteTurn, pushEvent, slimSurfaceNode, trimState, type CommandStateRecord, type TimelineEvent, type TimelineState } from './foldState'
+import { TALLY_NAME_CHARS_MAX, TALLY_NAMES_MAX, applyWithInPlaceBeats, countCompaction, countInject, countModelSwitch, countStep, countTurnRuns, noteCommandCall, noteSkillName, noteTurn, pushEvent, slimSurfaceNode, trimState, type CommandStateRecord, type TimelineEvent, type TimelineState } from './foldState'
 import { agentOfInjection, applyCatalogEvent, messageOf, skillNameOf, type MessageLike } from './foldInjections'
 import { applyWorkflowEvent, askRecordOf } from './foldWorkflow'
 import { accumulateCost, addDecodeSpan, addOutputSpeed, bumpToolTotals, carveWindows, durOf, ensureTiming, idleGapWindows, mergeWindows, tokenCountOf, type UsageLike } from './foldMetering'
@@ -291,28 +291,7 @@ export function applyTimeline(
   }
   const beats = state.stepBeats
   if (inPlace) {
-    const prevBeats = beats
-    const prevLen = beats?.length ?? 0
-    if (beats !== undefined && beats.length >= STEP_BEATS_MAX) {
-      state.stepBeats = []
-      state.stepBeatsFull = true
-    } else if (beats !== undefined) {
-      beats.push(event.time)
-    } else {
-      state.stepBeats = [event.time]
-    }
-    const mutated = { flag: false }
-    const applied = applyTimelineEvent(state, event, bounds, true, mutated)
-    if (!mutated.flag) {
-      if (prevBeats !== undefined) {
-        prevBeats.length = prevLen
-        state.stepBeats = prevBeats
-      } else {
-        delete state.stepBeats
-      }
-      delete state.stepBeatsFull
-    }
-    return applied
+    return applyWithInPlaceBeats(state, event.time, STEP_BEATS_MAX, mutated => applyTimelineEvent(state, event, bounds, true, mutated))
   }
   const next = beats !== undefined && beats.length >= STEP_BEATS_MAX
     ? { ...state, stepBeats: [], stepBeatsFull: true }

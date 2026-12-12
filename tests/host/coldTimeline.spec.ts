@@ -314,7 +314,7 @@ describe('cold timeline states', () => {
         observeSession: async () => {
           observeCalls += 1
           await observeGate
-          return observationOf(EVENTS as never[], { revision: 'r1' })
+          return observationOf(EVENTS, { revision: 'r1' })
         },
       },
       sessionPersistence: { id: 'p-coalesce' },
@@ -356,7 +356,7 @@ describe('cold timeline states', () => {
           return new Promise((resolve, reject) => {
             opts?.signal?.addEventListener('abort', () => {
               if (mode === 'reject') reject(new Error('aborted'))
-              else resolve(observationOf(EVENTS as never[], { revision: 'r-aborted' }))
+              else resolve(observationOf(EVENTS, { revision: 'r-aborted' }))
             }, { once: true })
           })
         },

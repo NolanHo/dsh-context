@@ -57,7 +57,7 @@ export function liveSnapshotOf(
     const read = projections.snapshot.bind(projections)
     return (session, keys) => read(session, keys) as ProjectedBlock | undefined
   }
-  return () => undefined
+  return () => {}
 }
 
 export function cachedSnapshotReaderOf(
@@ -79,7 +79,7 @@ export function cachedSnapshotOf(
   projections: SnapshotProjectionsFace | StateProjectionsFace | undefined,
   cache: CachedSnapshotFace | undefined,
 ): CachedSnapshotReader {
-  return cachedSnapshotReaderOf(projections, cache) ?? (() => undefined)
+  return cachedSnapshotReaderOf(projections, cache) ?? (() => {})
 }
 
 export interface SessionsFace {

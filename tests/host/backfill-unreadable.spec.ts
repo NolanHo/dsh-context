@@ -92,7 +92,7 @@ describe('watchActivityBackfill host-refused logs', () => {
     const ctx = new Context()
     const state = fakeState([{ header: { id: 'corrupt-data', cwd: '/repo/corrupt-data' } }])
     ctx.provide('sessionProjections', {
-      getProjectionsFromCache: () => undefined,
+      getProjectionsFromCache: () => {},
       getProjections: () => ({ asOfSeq: -1, values: {} }),
     })
     ctx.provide('sessionData', {

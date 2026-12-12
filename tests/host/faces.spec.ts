@@ -102,7 +102,7 @@ describe('dual-version projection faces (0.2.x and 0.3.0-alpha.1)', () => {
     }
     ctx.provide('sessionProjections', projections)
     // 0.3.0-alpha.1 SessionProjectionCache has no cachedSnapshot or coldSnapshot.
-    ctx.provide('sessionProjectionCache', { checkpointRowsForHeader: () => undefined })
+    ctx.provide('sessionProjectionCache', { checkpointRowsForHeader: () => {} })
 
     watchSnapshotRoute(ctx)
     watchHeadsChannel(ctx)

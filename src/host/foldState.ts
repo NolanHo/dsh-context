@@ -529,6 +529,36 @@ export function noteSkillName(st: TimelineState, name: string): void {
   st.totals = totals
 }
 
+export function applyWithInPlaceBeats(
+  state: TimelineState,
+  time: number,
+  maxBeats: number,
+  apply: (mutated: { flag: boolean }) => TimelineState,
+): TimelineState {
+  const prevBeats = state.stepBeats
+  const prevLen = prevBeats?.length ?? 0
+  if (prevBeats !== undefined && prevBeats.length >= maxBeats) {
+    state.stepBeats = []
+    state.stepBeatsFull = true
+  } else if (prevBeats !== undefined) {
+    prevBeats.push(time)
+  } else {
+    state.stepBeats = [time]
+  }
+  const mutated = { flag: false }
+  const applied = apply(mutated)
+  if (!mutated.flag) {
+    if (prevBeats !== undefined) {
+      prevBeats.length = prevLen
+      state.stepBeats = prevBeats
+    } else {
+      delete state.stepBeats
+    }
+    delete state.stepBeatsFull
+  }
+  return applied
+}
+
 export function createTimelineState(): TimelineState {
   return {
     surface: [],
